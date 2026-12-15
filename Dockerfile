@@ -11,6 +11,7 @@ RUN set -eux; \
     echo '<VirtualHost *:80>'; \
     echo '  ServerAdmin webmaster@localhost'; \
     echo '  DocumentRoot /var/www/html'; \
+    echo '  AddType image/webp .webp'; \
     echo '  <Directory /var/www/html>'; \
     echo '    Options FollowSymLinks'; \
     echo '    AllowOverride All'; \
@@ -31,16 +32,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libonig-dev \
     libxslt1-dev \
     libzip-dev \
-    libpng-dev libjpeg62-turbo-dev libfreetype6-dev \
+    libpng-dev libjpeg62-turbo-dev libfreetype6-dev libwebp-dev \
     libxml2-dev \
     libcurl4-openssl-dev \
     imagemagick libmagickwand-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # --- PHP-Extensions ---
-RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
+RUN docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
  && docker-php-ext-install -j"$(nproc)" xsl mbstring pdo pdo_mysql zip gd opcache intl \
- && pecl install imagick && docker-php-ext-enable imagick || true
+ && { pecl install imagick && docker-php-ext-enable imagick || true; }
+
+# WebP-Unterstützung verifizieren (GD muss WebP können; Imagick nur warnen)
+RUN php -r 'if (!function_exists("imagewebp")) { fwrite(STDERR, "GD WebP support missing\n"); exit(1); }' \
+ && php -r 'try { if (extension_loaded("imagick") && !Imagick::queryFormats("WEBP")) { fwrite(STDERR, "Warnung: Imagick ohne WebP-Unterstützung\n"); } } catch (Throwable) { fwrite(STDERR, "Warnung: Imagick-Check fehlgeschlagen\n"); }'
 
 # --- Optionaler Build-Cache für wSetup.zip ---
 ARG WSETUP_URL="https://dev.weblication.de/dev/downloads/wSetup.zip"
@@ -51,9 +56,11 @@ RUN set -eux; mkdir -p /opt/weblication; \
       echo "WARN: wSetup.zip konnte beim Build nicht geladen werden – wird zur Laufzeit versucht."; \
     fi
 
-# --- Entrypoint ---
+# --- Entrypoint & Agenten-Regeln ---
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh \
+COPY sync-agent-rules.sh /usr/local/bin/sync-agent-rules.sh
+COPY weblication-rules /opt/weblication/weblication-rules
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sync-agent-rules.sh \
  && chown -R www-data:www-data /var/www/html
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

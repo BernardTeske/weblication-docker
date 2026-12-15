@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_URL_DEFAULT="https://github.com/BernardTeske/weblication-docker.git"
-SETUP_URL="http://localhost:8080/wSetup.php"
+IMAGE_DEFAULT="ghcr.io/bernardteske/weblication-docker:latest"
 PORT=8080
+SETUP_URL="http://localhost:${PORT}/wSetup.php"
 
 info()  { printf '\033[1;34m→\033[0m %s\n' "$*"; }
 ok()    { printf '\033[1;32m✓\033[0m %s\n' "$*"; }
@@ -28,42 +28,6 @@ prompt_input() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || error "'$1' ist nicht installiert oder nicht im PATH."
-}
-
-normalize_repo_url() {
-  local url="$1"
-  case "$url" in
-    git@github.com:*)
-      url="${url#git@github.com:}"
-      url="${url%.git}"
-      printf 'https://github.com/%s.git\n' "$url"
-      ;;
-    *)
-      printf '%s\n' "$url"
-      ;;
-  esac
-}
-
-detect_repo_url() {
-  local script_dir="$1"
-  if git -C "$script_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    local origin
-    origin="$(git -C "$script_dir" remote get-url origin 2>/dev/null || true)"
-    if [[ -n "$origin" ]]; then
-      normalize_repo_url "$origin"
-      return
-    fi
-  fi
-  printf '%s\n' "$REPO_URL_DEFAULT"
-}
-
-resolve_repo_url() {
-  local script_name="${0##*/}"
-  if [[ "$script_name" == "install-weblication.sh" && -f "$0" ]]; then
-    detect_repo_url "$(cd "$(dirname "$0")" && pwd)"
-  else
-    printf '%s\n' "$REPO_URL_DEFAULT"
-  fi
 }
 
 validate_project_name() {
@@ -116,16 +80,6 @@ wait_for_setup() {
   return 1
 }
 
-set_container_name() {
-  local compose_file="$1"
-  local project_name="$2"
-  local tmp_file
-
-  tmp_file="$(mktemp)"
-  sed "s/^[[:space:]]*container_name:[[:space:]]*.*/    container_name: ${project_name}/" "$compose_file" > "$tmp_file"
-  mv "$tmp_file" "$compose_file"
-}
-
 prompt_project_name() {
   local name=""
   while true; do
@@ -176,39 +130,57 @@ prompt_install_location() {
   done
 }
 
-clone_repository() {
+prepare_target_dir() {
   local target="$1"
 
-  if [[ -d "$target/.git" ]]; then
-    warn "Verzeichnis existiert bereits und ist ein Git-Repository."
-    prompt_input reuse "Trotzdem fortfahren und nur container_name aktualisieren? [j/N]: "
-    if [[ ! "$reuse" =~ ^[jJyY]$ ]]; then
-      error "Installation abgebrochen."
-    fi
-    return
-  fi
-
   if [[ -e "$target" ]] && [[ -n "$(ls -A "$target" 2>/dev/null)" ]]; then
+    if [[ -d "$target/webroot" || -f "$target/docker-compose.yml" ]]; then
+      warn "Zielverzeichnis existiert bereits: $target"
+      prompt_input reuse "Fortfahren und docker-compose.yml aktualisieren? [j/N]: "
+      if [[ ! "$reuse" =~ ^[jJyY]$ ]]; then
+        error "Installation abgebrochen."
+      fi
+      return
+    fi
     error "Zielverzeichnis ist nicht leer: $target"
   fi
 
-  mkdir -p "$(dirname "$target")"
-  info "Klone Repository …"
-  git clone --depth 1 "$repo_url" "$target"
+  mkdir -p "$target"
+}
 
-  ok "Repository geklont."
+write_compose_file() {
+  local target="$1"
+  local compose_file="$target/docker-compose.yml"
+
+  cat > "$compose_file" <<EOF
+services:
+  weblication:
+    image: ${IMAGE}
+    container_name: ${PROJECT_NAME}
+    ports:
+      - "${PORT}:80"
+    volumes:
+      - ./webroot:/var/www/html
+    environment:
+      TZ: Europe/Berlin
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+EOF
+
+  ok "docker-compose.yml erstellt (Image: $IMAGE)."
 }
 
 main() {
-  local repo_url
-
-  require_command git
   require_command docker
   require_command curl
 
   docker compose version >/dev/null 2>&1 || error "Docker Compose ist nicht verfügbar (docker compose)."
 
-  repo_url="$(resolve_repo_url)"
+  IMAGE="${WEBCLICATION_IMAGE:-$IMAGE_DEFAULT}"
 
   echo
   info "Weblication Docker Installation"
@@ -217,24 +189,26 @@ main() {
   prompt_project_name
   prompt_install_location
 
-  info "Repository:  $repo_url"
+  info "Image:       $IMAGE"
   info "Ziel:        $TARGET_DIR"
   info "Container:   $PROJECT_NAME"
   echo
 
-  clone_repository "$TARGET_DIR"
+  prepare_target_dir "$TARGET_DIR"
+  write_compose_file "$TARGET_DIR"
+  mkdir -p "$TARGET_DIR/webroot"
 
-  if [[ ! -f "$TARGET_DIR/docker-compose.yml" ]]; then
-    error "docker-compose.yml nicht gefunden in $TARGET_DIR"
+  info "Starte Docker-Container (Image wird gepullt) …"
+  if ! (
+    cd "$TARGET_DIR"
+    docker compose pull
+  ); then
+    error "Image konnte nicht gepullt werden. Falls das GHCR-Paket privat ist: 'docker login ghcr.io' ausführen oder das Paket auf public stellen."
   fi
 
-  set_container_name "$TARGET_DIR/docker-compose.yml" "$PROJECT_NAME"
-  ok "container_name auf '$PROJECT_NAME' gesetzt."
-
-  info "Starte Docker-Container (Build beim ersten Mal kann dauern) …"
   (
     cd "$TARGET_DIR"
-    docker compose up -d --build
+    docker compose up -d
   )
   ok "Container gestartet."
 

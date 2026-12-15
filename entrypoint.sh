@@ -28,11 +28,20 @@ install_wsetup() {
   echo "Weblication-Setup entpackt."
 }
 
+sync_agent_rules() {
+  if [ -x /usr/local/bin/sync-agent-rules.sh ] && [ -d /opt/weblication/weblication-rules ]; then
+    /usr/local/bin/sync-agent-rules.sh /opt/weblication/weblication-rules "$DOCROOT"
+  fi
+}
+
 ensure_permissions
 
 # Wenn keine Index-Datei vorhanden → Setup installieren
 if [ ! -f "$DOCROOT/index.php" ] && [ ! -f "$DOCROOT/index.html" ]; then
   install_wsetup
 fi
+
+sync_agent_rules
+ensure_permissions
 
 exec "$@"

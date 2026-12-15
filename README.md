@@ -16,7 +16,6 @@ Eine vollständige Docker-Installation für das Weblication CMS mit Apache, PHP 
 
 - Docker
 - Docker Compose
-- Git (für das Install-Skript)
 - curl (für das Install-Skript)
 - Mindestens 2GB freier RAM
 - Mindestens 5GB freier Speicherplatz
@@ -25,7 +24,7 @@ Eine vollständige Docker-Installation für das Weblication CMS mit Apache, PHP 
 
 ### Schnellinstallation (empfohlen)
 
-Mit dem interaktiven Install-Skript klonen, konfigurieren und starten — in einem Schritt:
+Mit dem interaktiven Install-Skript Projektordner anlegen, `docker-compose.yml` erzeugen, Image pullen und starten — in einem Schritt:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/BernardTeske/weblication-docker/main/install-weblication.sh | bash
@@ -43,7 +42,7 @@ Das Skript fragt nacheinander:
 
 1. **Projektname** (z. B. `meinseseite`) — wird als `container_name` in der `docker-compose.yml` gesetzt
 2. **Zielverzeichnis** — standardmäßig **`<aktuelles-verzeichnis>/<projektname>`**; alternativ `~/webprojects/<projektname>` oder ein frei wählbarer Pfad
-3. Startet danach `docker compose up -d --build`, wartet auf das Setup und öffnet den Browser unter:
+3. Pullt das Image aus GHCR, startet den Container mit `docker compose up -d`, wartet auf das Setup und öffnet den Browser unter:
 
 ```
 http://localhost:8080/wSetup.php
@@ -51,11 +50,16 @@ http://localhost:8080/wSetup.php
 
 **Hinweise:**
 
-- Das Zielverzeichnis muss leer sein (außer es existiert bereits als Git-Repository desselben Projekts).
-- Bei `curl | bash` wird das Repository von GitHub geklont — unabhängig davon, woher das Skript geladen wurde.
+- Das Zielverzeichnis muss leer sein (oder bereits ein Weblication-Projekt mit `webroot/` bzw. `docker-compose.yml` enthalten).
+- Das Skript klont kein Repository mehr; es verwendet das veröffentlichte Image aus GHCR (`ghcr.io/bernardteske/weblication-docker:latest`).
+- Falls das GHCR-Paket privat ist: vorher `docker login ghcr.io` ausführen oder das Paket in den GitHub-Package-Einstellungen auf „Public“ stellen.
+- Anderes Image/Tag: `WEBCLICATION_IMAGE=ghcr.io/... ./install-weblication.sh`
 - Port **8080** ist fest vorgegeben; bei Konflikten muss er in der `docker-compose.yml` angepasst werden.
+- Die Agenten-Regeln werden beim Container-Start automatisch im `webroot` erzeugt (`.cursor/rules/`, `AGENTS.md`, `CLAUDE.md`).
 
 ### Manuelle Installation
+
+Für die normale Nutzung das Install-Skript verwenden. Die manuelle Installation aus dem Repo ist für die Entwicklung des Images gedacht.
 
 #### 1. Repository klonen
 ```bash
@@ -68,11 +72,33 @@ cd weblication-docker
 docker compose up -d --build
 ```
 
-#### 3. Auf Weblication zugreifen
+#### 3. Agenten-Regeln in den Webroot erzeugen
+```bash
+./sync-agent-rules.sh
+```
+
+#### 4. Auf Weblication zugreifen
 Öffnen Sie Ihren Browser und navigieren Sie zu:
 ```
 http://localhost:8080/wSetup.php
 ```
+
+## 🤖 Agenten-Regeln (Cursor, Claude, OpenCode, GPT)
+
+Die Regeln liegen zentral unter [`weblication-rules/`](weblication-rules/) als Cursor-`.mdc`-Dateien. Beim Container-Start (durch `entrypoint.sh`) oder manuell mit `./sync-agent-rules.sh` werden sie im `webroot` erzeugt:
+
+| Datei im `webroot` | Ziel-Agent |
+|---|---|
+| `.cursor/rules/*.mdc` | Cursor |
+| `AGENTS.md` | OpenCode, Codex/GPT, generische Agenten |
+| `CLAUDE.md` | Claude Code (bindet `AGENTS.md` ein) |
+
+Wichtig:
+
+- Regeln **immer in `weblication-rules/` bearbeiten** — die Dateien im `webroot` sind generiert und werden überschrieben.
+- Beim Kopieren nach `.cursor/rules/` wird das `webroot/`-Präfix in `globs:` entfernt, damit die Pfade relativ zum geöffneten `webroot`-Workspace stimmen.
+- Im installierten `webroot` wird **kein Git** verwendet — die Regel `git-workflow.mdc` weist Agenten ausdrücklich an, dort keine Git-Befehle auszuführen. Git gibt es nur im Docker-Repo.
+- Nach Änderungen an den Regeln: `./sync-agent-rules.sh` (im Container passiert das bei jedem Start automatisch).
 
 ## 🔧 Konfiguration
 
@@ -86,11 +112,31 @@ http://localhost:8080/wSetup.php
 ### Volumes
 - `./webroot` → `/var/www/html` (Webroot-Verzeichnis)
 
+## 📦 Container-Image (GitHub Container Registry)
+
+Bei jedem Push auf `main` (sowie bei Tags `v*` und manuell über „Run workflow“) baut die GitHub Action `.github/workflows/docker-publish.yml` das Image und pusht es nach GHCR:
+
+```
+ghcr.io/bernardteske/weblication-docker:latest
+ghcr.io/bernardteske/weblication-docker:main
+ghcr.io/bernardteske/weblication-docker:sha-<commit>
+```
+
+- Plattform: `linux/amd64`
+- Authentifizierung: eingebautes `GITHUB_TOKEN` (keine Secrets nötig)
+- Das Paket ist nach dem ersten Push standardmäßig **privat**. Für öffentliches Pullen in den GitHub-Package-Einstellungen auf „Public“ stellen.
+- Lokal pullen: `docker pull ghcr.io/bernardteske/weblication-docker:latest`
+- Das `docker-compose.yml` im Repo baut weiterhin lokal (für die Entwicklung). Das Install-Skript erzeugt stattdessen ein `docker-compose.yml`, das das GHCR-Image verwendet.
+
 ## 📁 Projektstruktur
 
 ```
 weblication-docker/
-├── install-weblication.sh  # Interaktives Install-Skript
+├── .github/workflows/       # GitHub Action: Build & Push nach GHCR
+├── .dockerignore            # Schließt webroot & Co. aus dem Build-Kontext aus
+├── weblication-rules/       # Agenten-Regeln (Quelle für Cursor, Claude, OpenCode, GPT)
+├── sync-agent-rules.sh      # Erzeugt die Regeln im webroot für alle Agenten
+├── install-weblication.sh   # Interaktives Install-Skript
 ├── LICENSE                 # MIT-Lizenz (nur dieses Docker-Setup)
 ├── docker-compose.yml      # Docker Compose Konfiguration
 ├── Dockerfile             # Container Build-Definition
@@ -108,7 +154,7 @@ Folgende PHP-Extensions sind installiert:
 - **Core**: PDO, PDO_MySQL, ZIP, GD, OPcache, Intl
 - **XML**: XSL, XML
 - **Text**: MBString
-- **Image**: GD (mit Freetype und JPEG), Imagick
+- **Image**: GD (mit Freetype, JPEG und WebP), Imagick (WebP via ImageMagick)
 - **Database**: MySQL Support
 - **Security**: OpenSSL
 
